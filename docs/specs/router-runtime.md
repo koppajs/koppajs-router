@@ -68,6 +68,28 @@ link-matching behavior, event naming, and scroll behavior.
 - Successful navigation updates history, outlet markup, document title,
   description metadata, active-link state, emitted route-change events, and
   scroll behavior from one resolved route object.
+- Without `presentation`, rendering and notifications remain synchronous. With
+  `presentation.waitUntilReady(element, signal)`, the new host is connected
+  directly inside the outlet, visually hidden, inert and out of flow. Existing
+  content remains mounted and visible. The same new host is revealed without a
+  reconnect, and only then do metadata, route state, active links, route-change
+  and after hooks update. Scroll and hash lookup follow that commit.
+- The URL/history entry changes before preparation, so mounted code can read the
+  intended URL. The last committed route and its scroll position stay associated
+  with the visible entry. The URL can remain on a failed target; a same-URL
+  navigation retries by replacing that entry, or Back/Forward can leave it.
+- Superseding requests and `destroy()` abort and remove the candidate without
+  reporting failure. Rejections, disconnected candidates and timeout (default
+  15 seconds) remove the candidate, restore outlet busy state, and call optional
+  `presentation.onError(error, context)` or log to the console. No success
+  notification or scrolling runs for that candidate.
+- Focus remains on the current page during preparation. If it is still within
+  the removed content on commit, it is transferred to the new host without
+  scrolling; focus outside the outlet is not moved.
+- Both trees can coexist during preparation. Consumers own global IDs and side
+  effects and must scope DOM queries; temporary candidate geometry is not its
+  final layout. The adapter owns readiness, not media or paint unless it
+  explicitly waits for them.
 - Before hooks receive a read-only context with `from` (previous resolved route
   or `null`), the final `to` route after redirects, and reason `navigate`. They
   run only on imperative navigation, including intercepted links, after

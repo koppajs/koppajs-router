@@ -35,10 +35,23 @@ rendering, delegated navigation, subpath URLs, metadata, active links, and
 component replacement/remount. Vite runs in a Node subprocess to keep native
 Node typed arrays separate from jsdom. These packages are development-only.
 
+## Cross-Package Browser Regression
+
+After building both sibling packages, run the opt-in Chromium check from this
+repository. It uses the website's installed Playwright and Chromium without
+adding a browser dependency to the router. It verifies outlet and footer
+geometry on each observed frame of a 125-entry Core render at two viewport widths.
+
+```sh
+KOPPAJS_CORE_BUNDLE=../koppajs-core/dist/index.es.js \
+KOPPAJS_PLAYWRIGHT_MODULE=../koppajs-website/node_modules/playwright/index.mjs \
+node --test tests/browser/route-presentation.test.mjs
+```
+
 ## What We Deliberately Do Not Use
 
-- No Playwright today: this repository is a reusable router package, not a
-  standalone end-user UI.
+- No installed Playwright dependency or browser requirement for the default
+  router suite; the opt-in browser regression uses the consumer toolchain.
 - No style-linting stack today: the package has no CSS, SCSS, or design-token
   surface to lint.
 

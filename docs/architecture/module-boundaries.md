@@ -49,7 +49,7 @@ Allowed dependencies:
 
 - browser event wiring
 - history state and scroll-position bookkeeping
-- outlet rendering
+- outlet rendering, staged presentation and readiness adapter lifecycle
 - route-change event dispatch
 - synchronous before/after hook dispatch and per-instance cleanup
 - `init()` and `destroy()` lifecycle management
