@@ -345,6 +345,7 @@ Routing and URL options:
 - `basePath`
 - `routeChangeEventName`
 - `scrollBehavior`
+- `presentation` (optional readiness adapter)
 
 Active-link options:
 
@@ -361,6 +362,37 @@ Important nuance:
   present and otherwise fall back to `href`
 - if you want href-only links to participate in delegated handling, provide a
   selector such as `a[data-nav]` or `a[href^="/"]` explicitly
+
+### Readiness-aware route presentation
+
+For routes that render asynchronously, configure `presentation.waitUntilReady`.
+The router connects the candidate at its final outlet and keeps the previous
+page visible until the adapter resolves. For KoppaJS Core builds that export
+`whenComponentTreeReady`:
+
+```ts
+import { whenComponentTreeReady } from "@koppajs/koppajs-core";
+
+const router = new KoppajsRouter({
+  routes,
+  outlet,
+  presentation: {
+    waitUntilReady: whenComponentTreeReady,
+    timeoutMs: 15_000,
+    onError: (error, { to }) => console.error(`Could not load ${to.fullPath}`, error),
+  },
+});
+```
+
+The URL updates before the candidate mounts. Route metadata, the route-change
+event, after hooks and scrolling follow successful presentation. A failure
+keeps the previous page visible; use `onError` to show app-specific feedback
+and offer a retry of the same target. If omitted, errors are logged. New
+navigation and `destroy()` abort pending work without reporting failure.
+The callback receives a signal and should release its work when aborted.
+DOM queries should be scoped to a route host while both trees are connected;
+measure final layout only after presentation. Omitting `presentation` keeps
+synchronous outlet replacement and notification behavior.
 
 ### Custom active-link matching
 

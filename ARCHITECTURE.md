@@ -37,6 +37,7 @@ configuration surface also includes:
 - optional `basePath` translation for subpath deployments
 - optional `routeChangeEventName` to override the default emitted browser event
 - optional `scrollBehavior` for non-anchor forward navigation
+- optional `presentation` adapter for asynchronously mounted route content
 - optional active-link controls such as `linkSelector`, `activeClassName`,
   `activeAttributeName`, `shouldSetActiveState`, and `isLinkActive`
 
@@ -95,7 +96,10 @@ On navigation:
 3. The resolved route is converted into a base-path-aware browser href.
 4. The current entry's scroll position is saved, then history state is pushed
    or replaced with a fresh router key and no inherited scroll snapshot.
-5. The outlet is re-rendered with the route's `componentTag`.
+5. The outlet is re-rendered with the route's `componentTag`. An optional
+   readiness adapter instead stages the host as a hidden and inert direct
+   child, then reveals it and removes the previous content without a reconnect.
+   Superseded, failed, or timed-out candidates do not reach the commit.
 6. Document title, description, active links, and the route-change event are
    updated; after hooks observe committed routes for navigation, initial load,
    and browser traversal.
@@ -112,8 +116,8 @@ On browser history traversal:
 
 On teardown:
 
-1. `destroy()` removes event listeners, disconnects the mutation observer,
-   and clears all per-instance hook registrations.
+1. `destroy()` aborts pending presentation, removes event listeners, disconnects
+   the mutation observer, and clears all per-instance hook registrations.
 2. The router restores the browser's previous `history.scrollRestoration`
    setting.
 

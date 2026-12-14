@@ -123,6 +123,12 @@ export type ActiveRouteLinkOptions<TRoute extends RouteDefinition = RouteDefinit
   ) => boolean;
 };
 
+export type RoutePresentationOptions<TRoute extends RouteDefinition = RouteDefinition> = {
+  waitUntilReady: (element: HTMLElement, signal: AbortSignal) => PromiseLike<void>;
+  timeoutMs?: number;
+  onError?: (error: unknown, context: RouteNavigationContext<TRoute>) => void;
+};
+
 export type RouterRoot = Document | DocumentFragment | HTMLElement;
 
 export type KoppajsRouterOptions<TRoute extends RouteDefinition = RouteDefinition> =
@@ -135,6 +141,7 @@ export type KoppajsRouterOptions<TRoute extends RouteDefinition = RouteDefinitio
     basePath?: string;
     routeChangeEventName?: string;
     scrollBehavior?: ScrollBehavior;
+    presentation?: RoutePresentationOptions<TRoute>;
   };
 
 export type BasePathOptions = {
@@ -148,6 +155,8 @@ export const KOPPAJS_ROUTE_CHANGE_EVENT = DEFAULT_ROUTE_CHANGE_EVENT_NAME;
 const DEFAULT_ACTIVE_CLASS_NAME = "is-active";
 const DEFAULT_ACTIVE_ATTRIBUTE_NAME = "aria-current";
 const DEFAULT_SCROLL_BEHAVIOR: ScrollBehavior = "smooth";
+const DEFAULT_PRESENTATION_TIMEOUT_MS = 15_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const ELEMENT_NODE = 1;
 const MATCHER_ORIGIN = "https://koppajs-router.local";
 const HISTORY_STATE_KEY = "__koppajsRouterKey";
@@ -189,6 +198,51 @@ type ScrollRestoreOptions = {
 };
 
 type RenderReason = RouteNavigationReason;
+
+type RenderableRoute<TRoute extends RouteDefinition> = ResolvedRoute<TRoute> & {
+  componentTag: string;
+  title: string;
+  description: string;
+};
+
+type PendingPresentation = { cancel: () => void };
+
+const STAGED_ROUTE_STYLES = {
+  position: "fixed",
+  inset: "0",
+  visibility: "hidden",
+  opacity: "0",
+  "pointer-events": "none",
+  "clip-path": "inset(100%)",
+  "transition-property": "none",
+} as const;
+
+const maskStagedRoute = (element: HTMLElement): (() => void) => {
+  const hadStyle = element.hasAttribute("style");
+  const previousStyles = Object.entries(STAGED_ROUTE_STYLES).map(([name, value]) => {
+    const property = element.style.getPropertyValue(name);
+    const priority = element.style.getPropertyPriority(name);
+    element.style.setProperty(name, value, "important");
+    return { name, property, priority, staged: element.style.getPropertyValue(name) };
+  });
+  element.setAttribute("data-koppajs-route-pending", "");
+  element.setAttribute("inert", "");
+  element.setAttribute("aria-hidden", "true");
+  return () => {
+    for (const { name, property, priority, staged } of previousStyles) {
+      if (
+        element.style.getPropertyValue(name) === staged &&
+        element.style.getPropertyPriority(name) === "important"
+      ) {
+        element.style.setProperty(name, property, priority);
+      }
+    }
+    if (!hadStyle && element.getAttribute("style") === "") element.removeAttribute("style");
+    element.removeAttribute("data-koppajs-route-pending");
+    element.removeAttribute("inert");
+    element.removeAttribute("aria-hidden");
+  };
+};
 
 const isNamedRouteTarget = (target: RouteTarget): target is NamedRouteTarget =>
   typeof target === "object" && target !== null && "name" in target;
@@ -1059,7 +1113,9 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
 
   private nextHistoryKey = 1;
 
-  private pendingPopState: unknown = null;
+  private presentedHistoryKey = 0;
+
+  private pendingPresentation: PendingPresentation | null = null;
 
   private previousScrollRestoration: History["scrollRestoration"] | null = null;
 
@@ -1076,6 +1132,16 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
   constructor(private readonly options: KoppajsRouterOptions<TRoute>) {
     if (options.routes.length === 0) {
       throw new Error("KoppajsRouter requires at least one route.");
+    }
+
+    const timeoutMs = options.presentation?.timeoutMs;
+    if (
+      timeoutMs !== undefined &&
+      (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS)
+    ) {
+      throw new RangeError(
+        "KoppajsRouter presentation timeoutMs must be a positive, supported timer duration.",
+      );
     }
 
     this.documentRef = options.document ?? document;
@@ -1105,7 +1171,7 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
   }
 
   destroy(): void {
-    this.saveScrollPosition(this.currentHistoryKey, true);
+    this.saveVisibleScrollPosition(true);
     this.windowRef.removeEventListener("popstate", this.handlePopState);
     this.windowRef.removeEventListener("pagehide", this.handlePageHide);
     this.root.removeEventListener("click", this.handleRootClick);
@@ -1117,8 +1183,8 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
 
     this.navSyncGeneration += 1;
     this.navSyncScheduled = false;
-    this.pendingPopState = null;
     this.scrollRestoreVersion += 1;
+    this.cancelPendingPresentation();
     this.hookGeneration += 1;
     this.beforeNavigateHooks.clear();
     this.afterNavigateHooks.clear();
@@ -1199,7 +1265,7 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
   }
 
   private readonly handlePopState = (event: PopStateEvent): void => {
-    this.saveScrollPosition(this.currentHistoryKey);
+    this.saveVisibleScrollPosition();
 
     const nextKey = this.getHistoryStateKey(event.state);
     if (nextKey !== null) {
@@ -1208,12 +1274,11 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
       this.ensureHistoryState();
     }
 
-    this.pendingPopState = event.state;
-    this.renderCurrentLocation("popstate", true);
+    this.renderCurrentLocation("popstate", true, event.state);
   };
 
   private readonly handlePageHide = (): void => {
-    this.saveScrollPosition(this.currentHistoryKey, true);
+    this.saveVisibleScrollPosition(true);
   };
 
   private readonly handleRootClick = (event: Event): void => {
@@ -1278,10 +1343,14 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
     };
   }
 
-  private renderCurrentLocation(reason: RenderReason, scroll: boolean): void {
+  private renderCurrentLocation(
+    reason: RenderReason,
+    scroll: boolean,
+    historyState?: unknown,
+  ): void {
     const locationTarget = this.getLocationTarget();
     const resolvedRoute = resolveRouteFromParsedTarget(this.routeRegistry, locationTarget);
-    this.renderResolvedRoute(resolvedRoute, reason, scroll);
+    this.renderResolvedRoute(resolvedRoute, reason, scroll, historyState);
   }
 
   private assertNotDispatchingHook(): void {
@@ -1363,7 +1432,7 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
     if (!this.runBeforeNavigateHooks(resolvedRoute)) {
       return;
     }
-    this.saveScrollPosition(this.currentHistoryKey, true);
+    this.saveVisibleScrollPosition(true);
 
     const currentFullPath = this.getLocationTarget().fullPath;
     const targetHref = toHref(resolvedRoute.fullPath, { basePath: this.basePath });
@@ -1429,6 +1498,11 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
     }
 
     return null;
+  }
+
+  private saveVisibleScrollPosition(persist = false): void {
+    const key = this.options.presentation ? this.presentedHistoryKey : this.currentHistoryKey;
+    this.saveScrollPosition(key, persist);
   }
 
   private saveScrollPosition(historyKey: number, persist = false): void {
@@ -1546,6 +1620,7 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
     route: ResolvedRoute<TRoute>,
     reason: RenderReason,
     shouldScroll: boolean,
+    historyState?: unknown,
   ): void {
     if (!isRenderableRoute(route)) {
       throw new Error(
@@ -1553,15 +1628,139 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
       );
     }
 
-    const previousRoute = this.currentRoute;
+    const version = ++this.scrollRestoreVersion;
     const hookGeneration = this.hookGeneration;
+    const commit = (focusTarget?: HTMLElement) => {
+      if (version === this.scrollRestoreVersion) {
+        this.commitResolvedRoute(
+          route,
+          reason,
+          shouldScroll,
+          version,
+          hookGeneration,
+          historyState,
+          focusTarget,
+        );
+      }
+    };
+    if (this.options.presentation) {
+      this.cancelPendingPresentation();
+      if (version === this.scrollRestoreVersion)
+        this.prepareRoute(route, reason, this.options.presentation, commit);
+      return;
+    }
+
     this.options.outlet.innerHTML = `<${route.componentTag}></${route.componentTag}>`;
+    commit();
+  }
+
+  private cancelPendingPresentation(): void {
+    this.pendingPresentation?.cancel();
+  }
+
+  private prepareRoute(
+    route: RenderableRoute<TRoute>,
+    reason: RenderReason,
+    presentation: RoutePresentationOptions<TRoute>,
+    commit: (focusTarget?: HTMLElement) => void,
+  ): void {
+    const outlet = this.options.outlet;
+    const element = this.documentRef.createElement(route.componentTag);
+    const reveal = maskStagedRoute(element);
+    const previousBusy = outlet.getAttribute("aria-busy");
+    const controller = new AbortController();
+    const context: RouteNavigationContext<TRoute> = { from: this.currentRoute, to: route, reason };
+    // A non-cooperative adapter promise must not keep the router or the discarded DOM alive.
+    const callbacks: { success?: () => void; failure?: (error: unknown) => void } = {};
+    const release = () => {
+      this.pendingPresentation = null;
+      callbacks.success = undefined;
+      callbacks.failure = undefined;
+      this.windowRef.clearTimeout(timeout);
+      if (previousBusy === null) outlet.removeAttribute("aria-busy");
+      else outlet.setAttribute("aria-busy", previousBusy);
+    };
+    const pending: PendingPresentation = {
+      cancel: () => {
+        release();
+        element.remove();
+        controller.abort();
+      },
+    };
+    const fail = (error: unknown) => {
+      if (this.pendingPresentation !== pending) return;
+      pending.cancel();
+      if (presentation.onError) presentation.onError(error, context);
+      else console.error(`KoppajsRouter could not present route "${route.fullPath}".`, error);
+    };
+    const timeout = this.windowRef.setTimeout(
+      () =>
+        fail(
+          new DOMException(`Timed out while preparing route "${route.fullPath}".`, "TimeoutError"),
+        ),
+      presentation.timeoutMs ?? DEFAULT_PRESENTATION_TIMEOUT_MS,
+    );
+    callbacks.success = () => {
+      if (element.parentNode !== outlet || !element.isConnected) {
+        fail(
+          new DOMException("The pending route is no longer connected to its outlet.", "AbortError"),
+        );
+        return;
+      }
+      const previousNodes = Array.from(outlet.childNodes).filter((node) => node !== element);
+      const activeElement = this.documentRef.activeElement;
+      const moveFocus =
+        activeElement !== null && previousNodes.some((node) => node.contains(activeElement));
+      this.saveVisibleScrollPosition();
+      release();
+      reveal();
+      for (const node of previousNodes) {
+        if (node.parentNode === outlet) outlet.removeChild(node);
+      }
+      commit(moveFocus ? element : undefined);
+    };
+    callbacks.failure = fail;
+    this.pendingPresentation = pending;
+    outlet.setAttribute("aria-busy", "true");
+    if (this.pendingPresentation !== pending) return;
+    outlet.append(element);
+    if (this.pendingPresentation !== pending) return;
+    try {
+      void Promise.resolve(presentation.waitUntilReady(element, controller.signal))
+        .then(
+          () => callbacks.success?.(),
+          (error: unknown) => callbacks.failure?.(error),
+        )
+        .catch((error: unknown) =>
+          queueMicrotask(() => {
+            throw error;
+          }),
+        );
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  private commitResolvedRoute(
+    route: RenderableRoute<TRoute>,
+    reason: RenderReason,
+    shouldScroll: boolean,
+    scrollRestoreVersion: number,
+    hookGeneration: number,
+    historyState: unknown,
+    focusTarget?: HTMLElement,
+  ): void {
+    const previousRoute = this.currentRoute;
+    this.presentedHistoryKey = this.currentHistoryKey;
     this.documentRef.title = route.title;
     setDocumentDescription(this.documentRef, route.description);
     this.currentRoute = route;
     setActiveRouteLinks(this.root, route, this.activeRouteLinkOptions);
-    this.scrollRestoreVersion += 1;
-    const scrollRestoreVersion = this.scrollRestoreVersion;
+    if (focusTarget) {
+      if (!focusTarget.hasAttribute("tabindex")) focusTarget.tabIndex = -1;
+      focusTarget.focus({ preventScroll: true });
+    }
+    if (scrollRestoreVersion !== this.scrollRestoreVersion) return;
     this.windowRef.dispatchEvent(
       new CustomEvent<RouteChangeDetail<TRoute>>(this.routeChangeEventName, {
         detail: {
@@ -1579,7 +1778,7 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
         return;
       }
 
-      this.applyScroll(route, reason, shouldScroll, scrollRestoreVersion);
+      this.applyScroll(route, reason, shouldScroll, scrollRestoreVersion, historyState);
     });
     this.runAfterNavigateHooks(previousRoute, route, reason, scrollRestoreVersion, hookGeneration);
   }
@@ -1589,6 +1788,7 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
     reason: RenderReason,
     shouldScroll: boolean,
     scrollRestoreVersion: number,
+    historyState: unknown,
   ): void {
     if (reason === "load") {
       const savedPosition = this.getSavedScrollPosition(this.windowRef.history.state);
@@ -1608,8 +1808,7 @@ export class KoppajsRouter<TRoute extends RouteDefinition = RouteDefinition> {
     }
 
     if (reason === "popstate") {
-      const savedPosition = this.getSavedScrollPosition(this.pendingPopState);
-      this.pendingPopState = null;
+      const savedPosition = this.getSavedScrollPosition(historyState);
 
       if (savedPosition) {
         restoreScrollPosition(this.windowRef, savedPosition, {

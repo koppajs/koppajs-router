@@ -16,6 +16,16 @@ No unreleased changes.
 
 ---
 
+## [0.2.0]
+
+### Added
+
+- Opt-in readiness-aware route presentation keeps the previous page visible
+  while a new custom element mounts and commits notifications and scroll work
+  only after the new page is presented.
+
+---
+
 ## [0.1.9]
 
 ### Changed
