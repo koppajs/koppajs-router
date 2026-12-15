@@ -65,7 +65,7 @@
     "@commitlint/cli": "^21.2.4",
     "@commitlint/config-conventional": "^21.2.4",
     "@eslint/js": "^10.0.1",
-    "@koppajs/koppajs-core": "^3.0.12",
+    "@koppajs/koppajs-core": "^3.1.0",
     "@koppajs/koppajs-vite-plugin": "^2.0.1",
     "@types/node": "^24.19.2",
     "@typescript-eslint/eslint-plugin": "^8.72.1",

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { Core, type ComponentSource } from "@koppajs/koppajs-core";
+import { Core, whenComponentTreeReady, type ComponentSource } from "@koppajs/koppajs-core";
 import { expect, it, vi } from "vitest";
 import { KoppajsRouter, type RouteDefinition } from "../../src/index";
 
@@ -57,6 +57,7 @@ for (const output of Array.isArray(result) ? result : [result]) {
     const outlet = document.querySelector<HTMLElement>("#outlet")!;
     router = new KoppajsRouter<RouteDefinition>({
       outlet,
+      presentation: { waitUntilReady: whenComponentTreeReady },
       basePath: "/preview/",
       routes: [
         { path: "/", componentTag: "ecosystem-page", title: "Home", description: "Home route" },
@@ -64,12 +65,16 @@ for (const output of Array.isArray(result) ? result : [result]) {
       ],
     });
     router.init();
-    await vi.waitFor(() => expect(outlet.textContent).toContain("Core route ready"));
+    await vi.waitFor(() => expect(outlet.hasAttribute("aria-busy")).toBe(false));
+    expect(outlet.textContent).toContain("Core route ready");
     const firstPage = outlet.firstElementChild;
     expect(document.querySelector('[data-route="/"]')?.classList.contains("is-active")).toBe(true);
 
     document.querySelector<HTMLAnchorElement>('[data-route="/next"]')!.click();
-    await vi.waitFor(() => expect(outlet.textContent).toContain("Core route ready"));
+    expect(firstPage?.isConnected).toBe(true);
+    expect(outlet.getAttribute("aria-busy")).toBe("true");
+    await vi.waitFor(() => expect(outlet.hasAttribute("aria-busy")).toBe(false));
+    expect(outlet.textContent).toContain("Core route ready");
     expect(window.location.pathname).toBe("/preview/next");
     expect(document.title).toBe("Next");
     expect(document.querySelector('meta[name="description"]')?.getAttribute("content")).toBe(
@@ -82,7 +87,8 @@ for (const output of Array.isArray(result) ? result : [result]) {
     );
 
     router.navigate("/", { scroll: false });
-    await vi.waitFor(() => expect(outlet.textContent).toContain("Core route ready"));
+    await vi.waitFor(() => expect(outlet.hasAttribute("aria-busy")).toBe(false));
+    expect(outlet.textContent).toContain("Core route ready");
     expect(window.location.pathname).toBe("/preview/");
     expect(document.title).toBe("Home");
   } finally {
