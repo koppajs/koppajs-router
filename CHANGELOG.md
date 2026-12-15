@@ -12,6 +12,12 @@ not every internal refactor.
 
 ## [Unreleased]
 
+No unreleased changes.
+
+---
+
+## [0.2.1]
+
 ### Changed
 
 - Exercise opt-in route presentation against published Core 3.1.0 in the Vite integration test.
