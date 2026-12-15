@@ -485,12 +485,12 @@ pnpm run validate
 
 This package is the routing runtime layer in the KoppaJS ecosystem.
 
-Compatibility is tested with published `@koppajs/koppajs-core` 3.0.12,
+Compatibility is tested with published `@koppajs/koppajs-core` 3.1.0,
 `@koppajs/koppajs-vite-plugin` 2.0.1, and Vite 8.3.5 as development-only
 dependencies. The router has no runtime or peer dependency on these packages.
 Register plugin-built `.kpa` components with `Core.take(component, tag)` and
 initialize `Core()` before `router.init()`. Pass `import.meta.env.BASE_URL` as
-`basePath` for subpath deployments. Core renders asynchronously; a router
+`basePath` for subpath deployments. Without a readiness adapter, a router
 after hook or route-change event is not a component-ready signal.
 
 - `koppajs-core` and application shells can depend on it without inheriting
